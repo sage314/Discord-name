@@ -1,0 +1,183 @@
+name: Build plugin
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Create project files
+        run: |
+          mkdir -p src/main/java/com/example/discordwhitelist src/main/resources
+          cat > pom.xml << 'EOF_FILE'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+              <modelVersion>4.0.0</modelVersion>
+
+              <groupId>com.example</groupId>
+              <artifactId>DiscordWhitelist</artifactId>
+              <version>1.0.0</version>
+              <packaging>jar</packaging>
+
+              <properties>
+                  <maven.compiler.source>17</maven.compiler.source>
+                  <maven.compiler.target>17</maven.compiler.target>
+                  <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              </properties>
+
+              <repositories>
+                  <repository>
+                      <id>papermc</id>
+                      <url>https://repo.papermc.io/repository/maven-public/</url>
+                  </repository>
+              </repositories>
+
+              <dependencies>
+                  <dependency>
+                      <groupId>io.papermc.paper</groupId>
+                      <artifactId>paper-api</artifactId>
+                      <version>1.20.4-R0.1-SNAPSHOT</version>
+                      <scope>provided</scope>
+                  </dependency>
+              </dependencies>
+          </project>
+
+          EOF_FILE
+          cat > src/main/java/com/example/discordwhitelist/DiscordWhitelist.java << 'EOF_FILE'
+          package com.example.discordwhitelist;
+
+          import org.bukkit.Bukkit;
+          import org.bukkit.ChatColor;
+          import org.bukkit.Location;
+          import org.bukkit.entity.Player;
+          import org.bukkit.event.EventHandler;
+          import org.bukkit.event.EventPriority;
+          import org.bukkit.event.Listener;
+          import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+          import org.bukkit.event.player.PlayerJoinEvent;
+          import org.bukkit.event.player.PlayerMoveEvent;
+          import org.bukkit.event.player.PlayerQuitEvent;
+          import org.bukkit.plugin.java.JavaPlugin;
+
+          import java.util.HashSet;
+          import java.util.Set;
+          import java.util.UUID;
+
+          public class DiscordWhitelist extends JavaPlugin implements Listener {
+
+              private final Set<UUID> frozen = new HashSet<>();
+
+              @Override
+              public void onEnable() {
+                  saveDefaultConfig();
+                  getServer().getPluginManager().registerEvents(this, this);
+
+                  // Keep the text on screen while a player is still frozen
+                  getServer().getScheduler().runTaskTimer(this, () -> {
+                      for (UUID id : frozen) {
+                          Player p = Bukkit.getPlayer(id);
+                          if (p != null && p.isOnline()) showTitle(p);
+                      }
+                  }, 40L, 40L);
+              }
+
+              private String color(String s) {
+                  return ChatColor.translateAlternateColorCodes('&', s);
+              }
+
+              private void showTitle(Player p) {
+                  p.sendTitle(color(getConfig().getString("title", "&e/discord &ffor whitelist")),
+                          color(getConfig().getString("subtitle", "")), 0, 50, 10);
+              }
+
+              @EventHandler
+              public void onJoin(PlayerJoinEvent event) {
+                  Player player = event.getPlayer();
+                  if (player.hasPermission("discordwhitelist.bypass")) return;
+
+                  frozen.add(player.getUniqueId());
+                  getServer().getScheduler().runTaskLater(this, () -> {
+                      if (player.isOnline() && frozen.contains(player.getUniqueId())) showTitle(player);
+                  }, 20L);
+              }
+
+              @EventHandler
+              public void onQuit(PlayerQuitEvent event) {
+                  frozen.remove(event.getPlayer().getUniqueId());
+              }
+
+              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+              public void onMove(PlayerMoveEvent event) {
+                  if (!frozen.contains(event.getPlayer().getUniqueId())) return;
+                  Location from = event.getFrom();
+                  Location to = event.getTo();
+                  if (to == null) return;
+
+                  // Block walking and jumping, allow looking around and falling
+                  if (from.getX() != to.getX() || from.getZ() != to.getZ() || to.getY() > from.getY()) {
+                      event.setTo(new Location(from.getWorld(), from.getX(), from.getY(), from.getZ(),
+                              to.getYaw(), to.getPitch()));
+                  }
+              }
+
+              // Only /discord is allowed while frozen
+              @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+              public void onCommandUse(PlayerCommandPreprocessEvent event) {
+                  Player player = event.getPlayer();
+                  if (!frozen.contains(player.getUniqueId())) return;
+
+                  String first = event.getMessage().split(" ")[0].toLowerCase();
+                  if (first.equals("/discord") || first.endsWith(":discord")) return;
+
+                  event.setCancelled(true);
+                  player.sendMessage(color(getConfig().getString("blocked-message",
+                          "&cYou can't do that yet. Use &e/discord &cfirst.")));
+              }
+
+              // Unfreeze once their /discord command actually went through
+              @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+              public void onDiscordUsed(PlayerCommandPreprocessEvent event) {
+                  Player player = event.getPlayer();
+                  if (!frozen.contains(player.getUniqueId())) return;
+
+                  String first = event.getMessage().split(" ")[0].toLowerCase();
+                  if (first.equals("/discord") || first.endsWith(":discord")) {
+                      frozen.remove(player.getUniqueId());
+                      player.resetTitle();
+                  }
+              }
+          }
+
+          EOF_FILE
+          cat > src/main/resources/plugin.yml << 'EOF_FILE'
+          name: DiscordWhitelist
+          version: 1.0.0
+          main: com.example.discordwhitelist.DiscordWhitelist
+          api-version: "1.20"
+          description: Shows /discord for whitelist on screen and freezes players until they run /discord.
+          permissions:
+            discordwhitelist.bypass:
+              description: Not frozen on join
+              default: op
+
+          EOF_FILE
+          cat > src/main/resources/config.yml << 'EOF_FILE'
+          # Text shown big in the middle of the screen
+          title: "&e/discord &ffor whitelist"
+          subtitle: ""
+
+          blocked-message: "&cYou can't do that yet. Use &e/discord &cfirst."
+
+          EOF_FILE
+      - name: Build
+        run: mvn -B package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiscordWhitelist
+          path: target/DiscordWhitelist-1.0.0.jar
